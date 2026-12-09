@@ -152,30 +152,39 @@ function openBook(b,user){
 const speeds=[0.75,1,1.25,1.5,1.75,2,2.5,3];$('#speed').innerHTML=speeds.map(s=>'<option value="'+s+'">'+String(s).replace('.',',')+'×</option>').join('');$('#speed').value=String(store.get('bal-speed',1));
 $('#speed').onchange=()=>{au.playbackRate=+$('#speed').value;store.set('bal-speed',+$('#speed').value)};
 function partFile(i){return book.parts.find(x=>x.index===i)}
-function srcFor(f){return API+'/'+f.file+'?alt=media&access_token='+encodeURIComponent(token)}
+function offerResume(label,at){const r=$('#resume');r.style.display='block';r.textContent=label;r.onclick=()=>{r.style.display='none';play(book,partIdx,at)}}
 async function play(b,i,t=0){
  book=b;partIdx=i;const f=partFile(i);if(!f)return;
  $('#player').style.display='block';$('#resume').style.display='none';
  $('#pt').textContent=b.title;$('#ps').textContent='Parte '+(i+1)+' de '+b.totalParts;
- if(!fresh()){try{await askToken()}catch{$('#resume').style.display='block';return}}
+ if(!fresh()){try{await askToken()}catch{offerResume('Toque para ouvir',t);return}}
+ // O <audio> não envia o cabeçalho de login e o Drive não aceita a conta pela URL,
+ // então baixamos a parte com o login no cabeçalho e tocamos do próprio aparelho.
+ $('#ps').textContent='Parte '+(i+1)+' · carregando…';
  if(blobUrl){URL.revokeObjectURL(blobUrl);blobUrl=null}
- au.dataset.fallback='';au.src=srcFor(f);au.currentTime=0;au.dataset.start=t;au.playbackRate=+$('#speed').value;
- try{await au.play()}catch{$('#pp').textContent='▶'}
+ let r;
+ try{r=await drive('/'+f.file+'?alt=media')}
+ catch(e){
+  if(e.auth){save(t);offerResume('Entrar de novo e ouvir',t)}
+  else{$('#ps').textContent='Não consegui baixar esta parte ('+(e.message||'erro')+').';offerResume('Tentar de novo',t)}
+  return;
+ }
+ au.src=blobUrl=URL.createObjectURL(await r.blob());
+ au.dataset.start=t;au.playbackRate=+$('#speed').value;
+ $('#ps').textContent='Parte '+(i+1)+' de '+b.totalParts;
+ // Som só começa após um toque: se o navegador bloquear, oferece o botão.
+ try{await au.play()}catch{$('#pp').textContent='▶';const r2=$('#resume');r2.style.display='block';r2.textContent='Toque para ouvir';r2.onclick=()=>{r2.style.display='none';au.play()}}
  mediaMeta();app.querySelectorAll('.part').forEach(el=>el.classList.toggle('on',+el.dataset.p===i));
 }
 au.addEventListener('loadedmetadata',()=>{const s=+au.dataset.start||0;if(s>0&&s<au.duration)au.currentTime=s;au.dataset.start=0;au.playbackRate=+$('#speed').value;$('#dur').textContent=fmt(au.duration)});
 au.addEventListener('play',()=>$('#pp').textContent='❚❚');au.addEventListener('pause',()=>{$('#pp').textContent='▶';save()});
 au.addEventListener('timeupdate',()=>{if(!seeking&&au.duration)$('#seek').value=Math.round(1000*au.currentTime/au.duration);$('#cur').textContent=fmt(au.currentTime);if(Date.now()-saveTimer>5000)save()});
 au.addEventListener('ended',()=>{const next=partFile(partIdx+1);if(next)play(book,partIdx+1,0);else{store.set('bal-prog-'+book.id,{part:partIdx,time:au.duration||0,at:Date.now()});$('#ps').textContent=partIdx+1<book.totalParts?'Fim das partes na nuvem por enquanto.':'Fim do audiolivro.'}});
-au.addEventListener('error',async()=>{
- if(!book)return;const f=partFile(partIdx),at=au.currentTime||+au.dataset.start||0;
- // Token vencido: pede um novo (precisa de um toque) e retoma no mesmo ponto.
- if(!fresh()){save(at);$('#resume').style.display='block';$('#resume').onclick=()=>play(book,partIdx,at);return}
- if(au.dataset.fallback)return;au.dataset.fallback='1';
- // Plano B: baixa a parte inteira com o login no cabeçalho e toca do aparelho.
- $('#ps').textContent='Parte '+(partIdx+1)+' · carregando…';
- try{const r=await drive('/'+f.file+'?alt=media');blobUrl=URL.createObjectURL(await r.blob());au.src=blobUrl;au.dataset.start=at;await au.play();$('#ps').textContent='Parte '+(partIdx+1)+' de '+book.totalParts}
- catch(e){$('#ps').textContent='Não consegui tocar esta parte.';if(e.auth){$('#resume').style.display='block';$('#resume').onclick=()=>play(book,partIdx,at)}}
+au.addEventListener('error',()=>{
+ // A parte toca de um blob já no aparelho; se mesmo assim falhar, oferece recomeçar no mesmo ponto.
+ if(!book||String(au.src).slice(0,5)!=='blob:')return;
+ const at=au.currentTime||+au.dataset.start||0;save(at);
+ $('#ps').textContent='A reprodução falhou.';offerResume('Tentar de novo',at);
 });
 function save(at){if(!book)return;saveTimer=Date.now();store.set('bal-prog-'+book.id,{part:partIdx,time:at??au.currentTime??0,at:Date.now()})}
 let seeking=false;$('#seek').oninput=()=>{seeking=true;if(au.duration)$('#cur').textContent=fmt(au.duration*$('#seek').value/1000)};
